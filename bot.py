@@ -14,7 +14,8 @@ def init_db():
     conn = sqlite3.connect("gmail_work_bot.db")
     cursor = conn.cursor()
     cursor.execute('''CREATE TABLE IF NOT EXISTS users 
-                      (user_id INTEGER PRIMARY KEY, username TEXT, balance REAL DEFAULT 0.0, total_tasks INTEGER DEFAULT 0)''')
+                      (user_id INTEGER PRIMARY KEY, username TEXT, balance REAL DEFAULT 0.0, 
+                       total_tasks INTEGER DEFAULT 0, referred_by INTEGER DEFAULT NULL)''')
     cursor.execute('''CREATE TABLE IF NOT EXISTS gmail_tasks 
                       (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, password TEXT, status TEXT DEFAULT 'AVAILABLE', 
                        assigned_to INTEGER DEFAULT NULL, assign_time INTEGER DEFAULT NULL)''')
@@ -78,12 +79,38 @@ threading.Thread(target=auto_cancel_cron, daemon=True).start()
 # ==================== HANDLERS ====================
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
+    chat_id = message.chat.id
+    username = message.from_user.username if message.from_user.username else "User"
+    
+    # Referral system check
+    text_split = message.text.split()
+    referred_by = None
+    if len(text_split) > 1:
+        try:
+            ref_id = int(text_split[1])
+            if ref_id != chat_id:
+                referred_by = ref_id
+        except ValueError:
+            pass
+
     conn = sqlite3.connect("gmail_work_bot.db")
     cursor = conn.cursor()
-    cursor.execute("INSERT OR IGNORE INTO users (user_id, username) VALUES (?, ?)", (message.chat.id, message.from_user.username))
-    conn.commit()
+    cursor.execute("SELECT user_id FROM users WHERE user_id=?", (chat_id,))
+    user_exists = cursor.fetchone()
+    
+    if not user_exists:
+        cursor.execute("INSERT INTO users (user_id, username, referred_by) VALUES (?, ?, ?)", (chat_id, username, referred_by))
+        conn.commit()
+        if referred_by:
+            try:
+                cursor.execute("UPDATE users SET balance = balance + 5.0 WHERE user_id=?", (referred_by,))
+                conn.commit()
+                bot.send_message(referred_by, f"👥 **New Referral!** Aapke link se ek naye user ne join kiya hai. Aapko ₹5.00 mil gaye hain!")
+            except:
+                pass
     conn.close()
-    bot.send_message(message.chat.id, f"👋 Welcome to Review Work Bot! Kaam shuru karne ke liye niche ka menu use karein.", reply_markup=main_menu_keyboard())
+    
+    bot.send_message(chat_id, f"👋 Welcome {message.from_user.first_name}!\n\nReview aur Gmail task karke paise kamane ke liye niche diye gaye buttons ka use karein.", reply_markup=main_menu_keyboard())
 
 @bot.message_handler(commands=['admin'])
 def admin_panel(message):
@@ -96,10 +123,6 @@ def handle_gmail_requests(call):
     conn = sqlite3.connect("gmail_work_bot.db")
     cursor = conn.cursor()
     
-    cursor.execute("SELECT total_tasks FROM users WHERE user_id=?", (user_id,))
-    user_data = cursor.fetchone()
-    completed_count = user_data[0] if user_data else 0
-
     if call.data == "get_1_gmail":
         cursor.execute("SELECT id FROM gmail_tasks WHERE assigned_to=? AND status='PENDING'", (user_id,))
         if cursor.fetchone():
@@ -118,18 +141,32 @@ def handle_gmail_requests(call):
             cursor.execute("UPDATE gmail_tasks SET status='PENDING', assigned_to=?, assign_time=? WHERE id=?", (user_id, current_time, task_id))
             conn.commit()
             
-            msg_text = f"📧 **Gmail Task Details:**\n\n**Email:** `{email}`\n**Password:** `{password}`\n\n⚠️ **Rule:** Under 10 Mins poora karein aur screenshot submit karke Done click karein!"
+            msg_text = f"📧 **Gmail Task Details:**\n\n**Email:** `{email}`\n**Password:** `{password}`\n\n⚠️ **Rule:** Under 10 Mins poora karein aur proof submit karein!"
             done_markup = types.InlineKeyboardMarkup()
             done_markup.add(types.InlineKeyboardButton("✅ Done", callback_data=f"done_task_{task_id}"))
             bot.edit_message_text(msg_text, chat_id=user_id, message_id=call.message.message_id, parse_mode="Markdown", reply_markup=done_markup)
+    
+    elif call.data == "get_10_gmail":
+        bot.answer_callback_query(call.id, "💼 Bulk option abhi upgrade par hai!", show_alert=True)
+        
     conn.close()
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("done_task_"))
+def handle_done_task(call):
+    user_id = call.message.chat.id
+    bot.send_message(user_id, "📸 Sahi hai! Ab aapne jo Gmail task poora kiya hai, uska ek **Screenshot (Photo)** yahan send karein taaki admin check kar sake.")
 
 @bot.message_handler(func=lambda message: True)
 def router_messages(message):
     chat_id = message.chat.id
     text = message.text
+    
     if text == "📧 Get Gmail Task":
         bot.send_message(chat_id, "Select Option:", reply_markup=gmail_options_keyboard())
+        
+    elif text == "📍 Get Review Task":
+        bot.send_message(chat_id, "📍 **Google Maps Review Task:**\n\n1. Google maps par jao aur search karo: `Best Services`\n2. Ek 5-star positive review likho.\n3. Uska screenshot le kar admin panel me verification ke liye bhejo.\n\n💰 **Reward:** ₹3.00 Per Review!")
+        
     elif text == "💰 Wallet":
         conn = sqlite3.connect("gmail_work_bot.db")
         cursor = conn.cursor()
@@ -137,10 +174,56 @@ def router_messages(message):
         res = cursor.fetchone()
         conn.close()
         b, t = (res[0], res[1]) if res else (0.0, 0)
-        bot.send_message(chat_id, f"💰 **Wallet:**\n\n💵 Balance: ₹{b}\n✅ Tasks Completed: {t}")
+        bot.send_message(chat_id, f"💰 **Aapka Wallet:**\n\n💵 Current Balance: ₹{b}\n✅ Total Tasks Done: {t}")
+        
+    elif text == "👥 Invite & Earn":
+        bot_info = bot.get_me()
+        ref_link = f"https://t.me/{bot_info.username}?start={chat_id}"
+        bot.send_message(chat_id, f"👥 **Invite Friends & Earn Money!**\n\nJab aapka dost aapke link se join karega, toh aapko instant bonus milega!\n\n🔗 **Aapka Referral Link:**\n{ref_link}")
+        
+    elif text == "💸 Withdraw":
+        conn = sqlite3.connect("gmail_work_bot.db")
+        cursor = conn.cursor()
+        cursor.execute("SELECT balance FROM users WHERE user_id=?", (chat_id,))
+        res = cursor.fetchone()
+        conn.close()
+        b = res[0] if res else 0.0
+        
+        if b >= 50.0:
+            bot.send_message(chat_id, f"💸 **Withdraw Request:**\n\nAapka balance ₹{b} hai. Withdraw karne ke liye apni UPI ID send karein (Minimum ₹50).")
+        else:
+            bot.send_message(chat_id, f"❌ **Withdraw Failed!**\n\nMinimum withdraw amount ₹50.00 hai. Aapka current balance ₹{b} hai. Aur tasks poore karein!")
+            
+    elif text == "📚 Help & Tutorial":
+        bot.send_message(chat_id, "📚 **Help & Tutorial Guide:**\n\n1. **Gmail Tasks:** Diye gaye Gmail login details ko verify karein.\n2. **Review Tasks:** Google maps par jaakar ratings aur feedback dein.\n3. **Payments:** Saare withdrawal requests 24 ghante ke andar direct UPI me credit hote hain.")
+        
+    elif text == "🏆 Leaderboard":
+        conn = sqlite3.connect("gmail_work_bot.db")
+        cursor = conn.cursor()
+        cursor.execute("SELECT username, total_tasks FROM users ORDER BY total_tasks DESC LIMIT 5")
+        top_users = cursor.fetchall()
+        conn.close()
+        
+        lb_text = "🏆 **Top 5 Workers Leaderboard:**\n\n"
+        rank = 1
+        for u in top_users:
+            lb_text += f"{rank}. @{u[0]} — {u[1]} Tasks Completed\n"
+            rank += 1
+        bot.send_message(chat_id, lb_text)
+
+    # Admin functions
     elif text == "➕ Add Gmail Details" and chat_id == ADMIN_ID:
-        msg = bot.send_message(ADMIN_ID, "Format me Gmails bhejein:\n`email:password` (Ek line me ek entry, jaise text@gmail.com:pass123)")
+        msg = bot.send_message(ADMIN_ID, "Format me Gmails bhejein:\n`email:password` (Ek line me ek entry)")
         bot.register_next_step_handler(msg, process_admin_adding_gmails)
+        
+    elif text == "📊 View All Users" and chat_id == ADMIN_ID:
+        conn = sqlite3.connect("gmail_work_bot.db")
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(user_id) FROM users")
+        total = cursor.fetchone()[0]
+        conn.close()
+        bot.send_message(ADMIN_ID, f"📊 **Total Registered Users in Bot:** {total}")
+        
     elif text == "🔙 Back to User Menu":
         bot.send_message(chat_id, "Switched to User Interface", reply_markup=main_menu_keyboard())
 
@@ -161,4 +244,3 @@ def process_admin_adding_gmails(message):
 
 print("🔥 Bot is Online...")
 bot.infinity_polling()
-                
