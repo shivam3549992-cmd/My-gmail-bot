@@ -4,8 +4,8 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 
-BOT_TOKEN =   8824956529:"AAE9OLZyzSARorhXcqz6SYTXL63So4qx1JM"# 
-ADMIN_ID = 8031127296 # 
+BOT_TOKEN =   8824956529:"AAE9OLZyzSARorhXcqz6SYTXL63So4qx1JM"
+ADMIN_ID = 8031127296 
 
 bot = telebot.TeleBot(BOT_TOKEN)
 
